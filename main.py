@@ -1,5 +1,10 @@
 """Cross-sectional momentum bot for 1h Solana paper sprints (v2).
 
+Protocol: the vendor shim answers the harness hello, feeds each
+batch of 1h bars to on_batch below (warmup batches first, then 72
+traded bars), and sends done when the replay ends.  Orders are
+returned per batch and fill on the next bar.
+
 Cash is the default, but a paid-10 finish in a ~1,800-entry field is
 a right-tail outcome, so v2 trades some median for tail: up to four
 positions at the 25% harness weight cap (17.5% when breadth is thin),
