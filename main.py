@@ -10,7 +10,7 @@ names in the universe (FARTCOIN, POPCAT, WIF, RAY; 94% invested,
 inside the 25% per-symbol cap) and simply holds them for the
 72-bar window.  The only exits are risk guardrails, chosen so
 the tail survives but the 25% max-drawdown rule cannot be
-breached: a 12% trailing stop from each position's peak close,
+breached: a 15% trailing stop from each position's peak close,
 and a portfolio flatten if equity drawdown reaches 18%.
 
 A 5% probe in the strongest 12h non-core name is opened at
@@ -21,9 +21,9 @@ the core basket.
 Chosen on 71 rolling 72h walk-forward windows over 90 days of
 hourly closes (25bps/side costs, split-half OOS): versus the
 v2 selective bot (p90 +237, p95 +463, >+500 in 3% of windows),
-this basket at 23.5% with a 12% trail gives median -310,
-p90 +481, p95 +929, >+500 in 9.9% of windows (19.4% in the
-OOS half), max drawdown 15%.  The median is deliberately
+this basket with a 15% trail gives median -345, p90 +587,
+p95 +986, >+500 in 12.7% of windows (22.2% in the OOS half),
+max drawdown 19% at 25% sizing in the simulator.  The median is deliberately
 worse; the paid-zone tail is roughly triple.  No parameter
 was fitted to the dev cutoff.  Deterministic: decisions use
 only bars already seen.  Paper trading only.
@@ -38,7 +38,7 @@ import makefun_bars
 CORE = ["FARTCOIN", "POPCAT", "WIF", "RAY"]
 FALLBACK = ["SOL", "JITOSOL", "WETH"]
 CORE_SIZE = 0.235
-TRAIL = 0.12
+TRAIL = 0.15
 PORTFOLIO_DD_FLATTEN = 0.18
 PROBE_SIZE = 0.05
 PROBE_BARS = (18, 30, 42, 54)
