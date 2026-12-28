@@ -1,29 +1,38 @@
-"""Selective cross-sectional momentum bot for 1h Solana paper sprints.
+"""Cross-sectional momentum bot for 1h Solana paper sprints (v2).
 
-Cash is the default.  The bot only spends when the tape confirms it:
+Cash is the default, but a paid-10 finish in a ~1,800-entry field is
+a right-tail outcome, so v2 trades some median for tail: up to four
+positions at the 25% harness weight cap (17.5% when breadth is thin),
+a lower momentum bar, longer holds and a wider trail, plus a
+full-deployment sleeve when breadth is overwhelming.
 
-* Entry (momentum sleeve, at most 3 positions, 25% of equity each --
-  the harness weight cap -- or 17.5% when breadth is thinner): the
-  asset is up at least 4% over 24h and still rising over 6h, RSI(14)
-  is below 76, and its volatility-adjusted momentum score
-  (0.6*r12 + 0.4*r24) / vol24 clears 4.0.  The market regime must
-  also agree -- median 24h return above -1% with at least four of
-  seven assets up over 24h -- unless the asset alone is up 8%+.
-  Candidates are ranked by that score, strongest first, with a
-  six-bar re-entry cooldown after any exit.
-* Exit: -6% stop, 6.5% trailing drawdown from the position's peak
-  close, 24 traded bars held, 6h return below -4.5%, or RSI >= 84.
-* Guardrail probe: between traded bars 30 and 58, if fewer than
-  eight orders have been sent, a 15% probe in the strongest 12h
-  asset is opened and sold six bars later (or at -3.5% / +5%), so
-  the minimum-trades rule stays reachable without forcing trades
-  in a dead tape early.
+* Entry: asset up at least 4% over 24h and still rising over 6h,
+  RSI(14) below 80, volatility-adjusted momentum score
+  (0.6*r12 + 0.4*r24) / vol24 above 3.0, and regime agreement --
+  median 24h return above -1% with at least four of seven assets
+  up over 24h -- unless the asset alone is up 8%+.  When at least
+  six of seven assets are up over 24h and the median 24h return
+  exceeds +1%, remaining slots are filled with the strongest
+  remaining names (24h return above +1%) so a broad trend is held
+  at full weight instead of watched from cash.  Three-bar re-entry
+  cooldown after any exit.
+* Exit: -7% stop, 8% trailing drawdown from the position's peak
+  close, 36 traded bars held, 6h return below -6%, or RSI >= 88.
+* Guardrail probe: from traded bar 18 to 60, while fewer than ten
+  orders have been sent (and from bar 36 regardless of pace, or
+  earlier if fewer than four), a repeatable 15% probe in the
+  strongest 12h asset is opened and sold six bars later (or at
+  -3.5% / +5%), keeping the minimum-trades rule reachable.
 
-Parameters were chosen on rolling 72h walk-forward windows over
-90 days of hourly closes for the seven-symbol universe, favouring
-the robust plateau (median / mean / beat-buy-and-hold) over the
-single best cell; dip-buying sleeves tested worse and were dropped.
-Deterministic: decisions use only bars already seen.
+Chosen on 71 rolling 72h walk-forward windows over 90 days of
+hourly closes for the seven-symbol universe with split-half
+out-of-sample checks: versus the v1 selective version, v2 lifts
+p90/p95 net PnL (+237/+463 vs +205/+278 USDC on 10k) and the
+share of windows above +500 (3% vs 0%) at a worse median, with
+orders >= 8 in every window and max drawdown 15%, inside the
+25% guardrail.  Always-long baskets had a fatter tail but a
+-358 median and 22% drawdown and were rejected.  Deterministic:
+decisions use only bars already seen.
 """
 
 import math
@@ -34,27 +43,30 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor"))
 import makefun_bars
 
-MAX_OPEN = 3
+MAX_OPEN = 4
 MOM_SIZE = 0.25
 MOM_SIZE_THIN = 0.175
 MOM_R24_MIN = 0.04
 SOLO_R24_MIN = 0.08
-SCORE_MIN = 4.0
-RSI_ENTRY_MAX = 76.0
-RSI_EXIT = 84.0
-STOP_LOSS = -0.06
-TRAIL = 0.065
-MAX_HOLD = 24
-R6_EXIT = -0.045
+SCORE_MIN = 3.0
+RSI_ENTRY_MAX = 80.0
+RSI_EXIT = 88.0
+STOP_LOSS = -0.07
+TRAIL = 0.08
+MAX_HOLD = 36
+R6_EXIT = -0.06
 REGIME_MEDIAN_MIN = -0.01
 BREADTH_MIN = 4
-COOLDOWN = 6
+COOLDOWN = 3
+SLEEVE_BREADTH = 6
+SLEEVE_MEDIAN_MIN = 0.01
+SLEEVE_R24_MIN = 0.01
 
-PROBE_FIRST_BAR = 30
-PROBE_LAST_BAR = 58
+PROBE_FIRST_BAR = 18
+PROBE_LAST_BAR = 60
 PROBE_SIZE = 0.15
 PROBE_HOLD = 6
-MIN_ORDERS = 8
+MIN_ORDERS = 10
 
 SLIPPAGE_BPS = 300
 MIN_NOTIONAL = 1_000_000
@@ -167,6 +179,7 @@ def on_batch(state, batch):
         breadth = sum(1 for v in r24.values() if v > 0)
         median_r24 = statistics.median(r24.values()) if r24 else 0.0
         regime_ok = median_r24 > REGIME_MEDIAN_MIN and breadth >= BREADTH_MIN
+        sleeve = breadth >= SLEEVE_BREADTH and median_r24 > SLEEVE_MEDIAN_MIN
         ranked = sorted(
             (s for s in universe
              if s not in held_syms and traded >= cooldown_until.get(s, -1)
@@ -176,15 +189,17 @@ def on_batch(state, batch):
             if slots <= 0:
                 break
             series = closes[sym]
-            if (r24[sym] >= MOM_R24_MIN and ret(series, 6) > 0
-                    and rsi(series) < RSI_ENTRY_MAX
-                    and score(series) > SCORE_MIN
-                    and (regime_ok or r24[sym] >= SOLO_R24_MIN)):
+            momentum = (r24[sym] >= MOM_R24_MIN and ret(series, 6) > 0
+                        and rsi(series) < RSI_ENTRY_MAX
+                        and score(series) > SCORE_MIN
+                        and (regime_ok or r24[sym] >= SOLO_R24_MIN))
+            if momentum or (sleeve and r24[sym] > SLEEVE_R24_MIN):
                 try_buy(sym, MOM_SIZE if breadth >= 5 else MOM_SIZE_THIN,
                         "mom")
 
     if (PROBE_FIRST_BAR <= traded <= PROBE_LAST_BAR
             and orders_sent + len(orders) < MIN_ORDERS
+            and (traded >= 36 or orders_sent + len(orders) < 4)
             and slots > 0
             and not any(o["side"] == "buy" for o in orders)
             and not any(e["kind"] == "probe" for e in entries.values())):
